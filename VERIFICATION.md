@@ -1,5 +1,15 @@
 # StudyBuddy verification
 
+## Sidebar, panda logo, and session retention — 7 December 2026
+
+- Removed the Settings & connections navigation and page, and the “A little curiosity, every day” sidebar card.
+- Added the supplied panda as a transparent RGBA logo; inspected its appearance in the sidebar and chat. The same asset is used for authentication and the favicon.
+- Added owner-scoped session deletion, deleting messages before their parent conversation without requiring a schema migration.
+- Added 30-day retention from session creation, with startup cleanup, a periodic job, and expiry checks on reads and chat writes. A conversation deleted or expired during generation cannot be recreated by the late answer.
+- Backend regression suite: **36 passed**, using an isolated SQLite database. Coverage includes unauthorized deletion, preservation of other sessions/materials/quizzes, exact expiry boundary, recent messages not extending retention, expired-session access, background cleanup retry/shutdown, and deletion/expiry during generation. PostgreSQL-specific concurrent locking was not integration-tested.
+- TypeScript and Vite production build passed.
+- Browser checks on a separate local SQLite workspace: removed sections absent; panda visible; test session saved; dustbin opened the confirmation; cancellation preserved the session; confirmation removed the session and cleared the active chat. A 390-pixel viewport displayed mobile session history with its dustbin control. The user's database was not used for these checks.
+
 ## Chat 503 fix — 7 December 2026
 
 - Reproduced the reported provider error with a minimal request: Groq returned HTTP 404 and `model_not_found` for `llama-3.3-70b-versatile`. Model discovery authenticated successfully, so the configured API key was valid.

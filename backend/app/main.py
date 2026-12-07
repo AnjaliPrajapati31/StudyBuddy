@@ -2,6 +2,7 @@ from collections import defaultdict, deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from pathlib import Path
+import asyncio
 import hashlib
 import time
 import zipfile
@@ -18,6 +19,7 @@ from .schemas import Credentials, ChatRequest, QuizRequest, Submission
 from .services import retrieval, rag
 from .services.ingestion import ingest
 from .services.providers import ProviderError, transcribe
+from .services.sessions import active_session, cleanup_sessions, delete_messages_and_sessions, purge_expired_sessions, retention_loop
 
 worker = None
 ALLOWED = {'.pdf', '.pptx', '.png', '.jpg', '.jpeg', '.webp', '.mp3', '.wav', '.m4a', '.mp4', '.webm', '.ogg', '.txt', '.md'}
@@ -28,6 +30,7 @@ AUDIO = {'.mp3', '.wav', '.m4a', '.mp4', '.webm', '.ogg'}
 async def lifespan(app):
     global worker
     Base.metadata.create_all(engine)
+    cleanup_sessions()
     worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix='ingestion')
     with SessionLocal() as db:
         pending = list(db.scalars(select(Document).where(Document.status.in_(['queued', 'processing']))))
@@ -36,8 +39,14 @@ async def lifespan(app):
         db.commit()
         for doc in pending:
             worker.submit(ingest, doc.id)
-    yield
-    worker.shutdown(wait=True)
+    stop_cleanup = asyncio.Event()
+    cleanup_task = asyncio.create_task(retention_loop(stop_cleanup))
+    try:
+        yield
+    finally:
+        stop_cleanup.set()
+        await cleanup_task
+        worker.shutdown(wait=True)
 
 
 app = FastAPI(title='StudyBuddy API', version='0.1.0', lifespan=lifespan)
@@ -248,8 +257,9 @@ def delete_document(document_id: str, user: User = Depends(current_user), db: Se
 def chat(body: ChatRequest, user: User = Depends(current_user), db: Session = Depends(db_session)):
     if not body.question.strip():
         raise HTTPException(422, 'Please enter a question')
+    purge_expired_sessions(db, user.id)
     docs = selected_documents(db, user, body.document_ids)
-    conversation = owned(db, Conversation, body.conversation_id, user) if body.conversation_id else None
+    conversation = active_session(db, body.conversation_id, user.id) if body.conversation_id else None
     previous = list(reversed(list(db.scalars(select(Message).where(Message.conversation_id == conversation.id).order_by(Message.created_at.desc()).limit(6))))) if conversation else []
     # Include the last question to resolve short follow-ups during retrieval.
     last_question = next((m.content for m in reversed(previous) if m.role == 'user'), '')
@@ -259,6 +269,9 @@ def chat(body: ChatRequest, user: User = Depends(current_user), db: Session = De
     except Exception:
         raise HTTPException(503, 'Search storage or the embedding model is unavailable. Please try again.')
     text, cited = rag.answer(body.question, sources, [{'role': m.role, 'content': m.content} for m in previous], body.response_mode)
+    if conversation:
+        # A session can be deleted or expire while the provider is responding.
+        conversation = active_session(db, conversation.id, user.id, lock=True)
     if not conversation:
         conversation = Conversation(user_id=user.id, title=body.question[:80])
         db.add(conversation)
@@ -272,13 +285,23 @@ def chat(body: ChatRequest, user: User = Depends(current_user), db: Session = De
 
 @app.get('/api/sessions')
 def sessions(user: User = Depends(current_user), db: Session = Depends(db_session)):
+    purge_expired_sessions(db, user.id)
     return [{'id': c.id, 'title': c.title, 'created_at': c.created_at} for c in db.scalars(select(Conversation).where(Conversation.user_id == user.id).order_by(Conversation.created_at.desc()))]
 
 
 @app.get('/api/sessions/{session_id}')
 def session(session_id: str, user: User = Depends(current_user), db: Session = Depends(db_session)):
-    conversation = owned(db, Conversation, session_id, user)
+    purge_expired_sessions(db, user.id)
+    conversation = active_session(db, session_id, user.id)
     return {'id': conversation.id, 'title': conversation.title, 'messages': [{'id': m.id, 'role': m.role, 'content': m.content, 'sources': m.sources} for m in db.scalars(select(Message).where(Message.conversation_id == session_id).order_by(Message.created_at))]}
+
+
+@app.delete('/api/sessions/{session_id}', status_code=204)
+def delete_session(session_id: str, user: User = Depends(current_user), db: Session = Depends(db_session)):
+    purge_expired_sessions(db, user.id)
+    active_session(db, session_id, user.id, lock=True)
+    delete_messages_and_sessions(db, [session_id])
+    db.commit()
 
 
 @app.post('/api/voice/transcribe')

@@ -122,10 +122,20 @@ frontend/src/             React workspace, typed API client, styling
 - `POST /api/documents/upload`, `GET /api/documents`
 - `GET /api/documents/{id}`, `GET /api/documents/{id}/file`
 - `POST /api/documents/{id}/retry`, `DELETE /api/documents/{id}`
-- `POST /api/chat`, `GET /api/sessions`, `GET /api/sessions/{id}`
+- `POST /api/chat`, `GET /api/sessions`, `GET /api/sessions/{id}`, `DELETE /api/sessions/{id}`
 - `POST /api/voice/transcribe` (review transcript before sending through `/api/chat`)
 - `POST /api/quizzes/generate`, `GET /api/quizzes`, `POST /api/quizzes/{id}/submit`
 - `GET /api/health`
+
+## Session history and retention
+
+Each saved session has a dustbin button. Confirming deletion permanently removes that session and all its messages, including saved citation excerpts. Deleting the currently open session clears the chat view. On narrow screens, open **Session history** in Study chat to find these controls.
+
+Chats expire **30 days after the session was created**, measured in UTC; follow-up messages do not extend this period. Expired sessions cannot be read or continued. The backend removes them on startup, every 60 seconds while running, and when session history or chat is requested. If the backend is stopped, overdue sessions are removed when it next starts. The interface refreshes history every minute.
+
+Retention and session deletion leave uploaded materials, search vectors, quizzes, and accounts intact. The implementation uses existing timestamps and tables, so no database migration is needed. Restart FastAPI to activate the cleanup job.
+
+The panda logo has a transparent background and is used in the sidebar, sign-in dialog, chat, and favicon. See [logo provenance](docs/LOGO.md) for the image-edit prompt.
 
 ## Verification
 
@@ -146,7 +156,7 @@ This is a local MVP, not a production deployment. Use one backend process: its s
 
 The backend creates tables on startup for first-run convenience. Add Alembic migrations before changing a deployed schema. Other production work: HTTPS, secure cookie sessions with CSRF protection, password reset, stricter distributed rate and resource limits, a reverse-proxy body limit, storage quotas, processing timeouts, upload malware scanning, PostgreSQL integration CI, backup/restore, and observability. The included in-memory IP limiter is intended for single-process local use. JWTs are stored in browser session storage and expire after 12 hours.
 
-Files are restricted by extension, file signatures/parser validation, size (20 MB default), and archive expansion limits. Text extraction is capped at 300 PDF pages or slides. Original filenames never determine storage paths. Deleting a document removes the original and its vectors. Saved chat/quiz source excerpts remain in history; account/history erasure is not implemented yet.
+Files are restricted by extension, file signatures/parser validation, size (20 MB default), and archive expansion limits. Text extraction is capped at 300 PDF pages or slides. Original filenames never determine storage paths. Deleting a document removes the original and its vectors. Saved chat source excerpts remain until the session is deleted or expires after 30 days. Saved quiz explanations remain; whole-account and quiz erasure are not implemented yet.
 
 Quiz scoring is deterministic for generated multiple-choice questions. AI grading of short answers, streaming responses, gTTS/server audio, direct image embeddings, video frame extraction, and analytics are not implemented. MP4 is accepted for audio transcription only. Native document previews and highlighting can be added to the current source excerpt/download panel.
 
